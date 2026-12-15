@@ -8,6 +8,9 @@ on:
     paths-ignore:
       - "README.md"
       - "LPDESK.md"
+      - "flutter/android/**"
+      - ".github/android/**"
+      - ".github/workflows/lpdesk-android.yml"
   workflow_dispatch:
 
 permissions:
