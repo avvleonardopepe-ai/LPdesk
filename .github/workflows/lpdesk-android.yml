@@ -129,16 +129,25 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
-          # chiave fissa di LPdesk, usata come chiave "debug"
-          mkdir -p ~/.android
-          cp .github/android/lpdesk-debug.keystore ~/.android/debug.keystore
+          # chiave fissa di LPdesk (sempre la stessa, cosi' gli aggiornamenti si installano sopra)
+          cat > ./flutter/android/key.properties <<KEY
+          storePassword=android
+          keyPassword=android
+          keyAlias=androiddebugkey
+          storeFile=${{ github.workspace }}/.github/android/lpdesk-debug.keystore
+          KEY
+          sed -i 's/^ *//' ./flutter/android/key.properties
+          cat ./flutter/android/key.properties
           sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
-          sed -i "s/signingConfigs.release/signingConfigs.debug/g" ./flutter/android/app/build.gradle
           mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
           cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
           cp ./target/${{ env.TARGET }}/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
           pushd flutter
-          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          for i in 1 2 3; do
+            flutter build apk --release --target-platform android-arm64 --split-per-abi && break
+            [ $i -eq 3 ] && exit 1
+            echo "Nuovo tentativo tra 60 secondi..."; sleep 60
+          done
           popd
           mkdir -p out
           mv flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "out/LPdesk-${{ env.VERSION }}-android-arm64.apk"
