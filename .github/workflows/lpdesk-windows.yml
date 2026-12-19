@@ -8,6 +8,7 @@ on:
     paths-ignore:
       - "README.md"
       - "LPDESK.md"
+      - "download/**"
       - "flutter/android/**"
       - ".github/android/**"
       - ".github/workflows/lpdesk-android.yml"
