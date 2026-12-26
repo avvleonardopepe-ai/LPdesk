@@ -255,6 +255,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         documentPicker.close()
+        try { SessionKeepAliveService.stop(this) } catch (_: Exception) {}
         Log.e(logTag, "onDestroy")
         // The process can outlive the UI whenever something keeps it alive:
         // MainService, or the accessibility InputService on its own. Only the
@@ -666,6 +667,19 @@ class MainActivity : FlutterActivity() {
                         }
                     } else {
                         result.success(null)
+                    }
+                }
+                "lpdesk_session_keep_alive" -> {
+                    try {
+                        val peer = call.arguments as? String
+                        if (peer != null) {
+                            SessionKeepAliveService.start(this, peer)
+                        } else {
+                            SessionKeepAliveService.stop(this)
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
                     }
                 }
                 "on_voice_call_started" -> {
