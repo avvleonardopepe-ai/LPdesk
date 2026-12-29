@@ -111,51 +111,23 @@ class _SempreAttivoPageState extends State<SempreAttivoPage> {
     if (mounted) setState(() {});
   }
 
-  /// Cerca LexAgenda e LPfatture fra i programmi installati.
+  /// LexAgenda e LPfatture, se installati: motore in background più finestra a parte.
   Future<List<Map<String, dynamic>>> _trovaProgrammi() async {
-    final trovati = <String, String>{};
-    const chiavi = [
-      r'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall',
-      r'HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall',
-      r'HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+    final base = Platform.environment['LOCALAPPDATA'] ?? '';
+    final noti = {
+      'LexAgenda': p.join(base, 'LexAgenda Posta', 'LexAgendaPosta.exe'),
+      'LPfatture': p.join(base, 'LPfatture Programma', 'LPfatture.exe'),
+    };
+    return [
+      for (final e in noti.entries)
+        if (await File(e.value).exists())
+          <String, dynamic>{
+            'nome': e.key,
+            'exe': e.value,
+            'argomenti': ['--finestra'],
+            'finestra': e.key,
+          }
     ];
-    for (final k in chiavi) {
-      try {
-        final r = await Process.run('reg', ['query', k, '/s']);
-        var nome = '';
-        var icona = '';
-        void chiudi() {
-          for (final n in ['LexAgenda', 'LPfatture']) {
-            if (nome.toLowerCase().contains(n.toLowerCase()) &&
-                icona.toLowerCase().endsWith('.exe') &&
-                !p.basename(icona).toLowerCase().startsWith('unins') &&
-                File(icona).existsSync()) {
-              trovati.putIfAbsent(n, () => icona);
-            }
-          }
-          nome = '';
-          icona = '';
-        }
-
-        for (final riga in '${r.stdout}'.split(RegExp(r'\r?\n'))) {
-          if (riga.startsWith('HKEY')) chiudi();
-          final m = RegExp(r'^\s+(DisplayName|DisplayIcon)\s+REG_\w+\s+(.*)$')
-              .firstMatch(riga);
-          if (m == null) continue;
-          final v = m.group(2)!.trim();
-          if (m.group(1) == 'DisplayName') {
-            nome = v;
-          } else {
-            icona = v.replaceAll('"', '').replaceAll(RegExp(r',-?\d+$'), '');
-          }
-        }
-        chiudi();
-      } catch (_) {}
-    }
-    return ['LexAgenda', 'LPfatture']
-        .where(trovati.containsKey)
-        .map((n) => <String, dynamic>{'nome': n, 'exe': trovati[n]})
-        .toList();
   }
 
   Future<void> _salva(Map<String, dynamic> cambi) async {

@@ -74,6 +74,10 @@ fn pulisci_nome(s: &str) -> String {
 struct Programma {
     nome: String,
     exe: String,
+    argomenti: Vec<String>,
+    /// Titolo della finestra da tenere aperta. LexAgenda e LPfatture hanno un motore
+    /// senza finestra e una finestra di Edge/Chrome a parte: servono tutti e due.
+    finestra: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,6 +104,15 @@ impl Config {
                         .map(|x| Programma {
                             nome: testo(x, "nome"),
                             exe: testo(x, "exe"),
+                            argomenti: x["argomenti"]
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|y| y.as_str().map(str::to_owned))
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            finestra: testo(x, "finestra"),
                         })
                         .filter(|p| p.exe.to_lowercase().ends_with(".exe"))
                         .collect()
@@ -283,21 +296,57 @@ fn silenzioso(prog: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-fn avvia(exe: &str) -> bool {
-    let p = Path::new(exe);
+fn avvia(prog: &Programma) -> bool {
+    let p = Path::new(&prog.exe);
     if !p.is_file() {
         return false;
     }
     let mut c = Command::new(p);
+    c.args(&prog.argomenti);
     if let Some(d) = p.parent() {
         c.current_dir(d);
+    }
+    #[cfg(windows)]
+    if !prog.finestra.is_empty() {
+        // Il motore è un programma da console: senza questo si vedrebbe la finestra nera.
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
     }
     c.spawn().is_ok()
 }
 
+#[derive(Clone, Debug)]
+struct Finestra {
+    pid: u32,
+    titolo: String,
+    bloccata: bool,
+}
+
+/// PID del browser che mostra la finestra del programma. Le schede normali del
+/// browser finiscono con il nome del browser e non contano.
+fn pid_finestra(tutte: &[Finestra], proc: &[(String, u32)], titolo: &str) -> HashSet<u32> {
+    let t = titolo.to_lowercase();
+    let browser: HashSet<u32> = proc
+        .iter()
+        .filter(|x| x.0 == "msedge.exe" || x.0 == "chrome.exe")
+        .map(|x| x.1)
+        .collect();
+    tutte
+        .iter()
+        .filter(|f| {
+            let n = f.titolo.to_lowercase();
+            browser.contains(&f.pid)
+                && n.contains(&t)
+                && !n.ends_with("google chrome")
+                && !n.ends_with("edge")
+        })
+        .map(|f| f.pid)
+        .collect()
+}
+
 #[cfg(windows)]
 mod so {
-    use std::collections::HashSet;
+    use super::Finestra;
     type Handle = *mut std::ffi::c_void;
     #[repr(C)]
     struct LastInput {
@@ -319,6 +368,7 @@ mod so {
         fn EnumWindows(f: extern "system" fn(Handle, isize) -> i32, l: isize) -> i32;
         fn IsHungAppWindow(h: Handle) -> i32;
         fn IsWindowVisible(h: Handle) -> i32;
+        fn GetWindowTextW(h: Handle, t: *mut u16, n: i32) -> i32;
         fn GetWindowThreadProcessId(h: Handle, pid: *mut u32) -> u32;
         fn GetLastInputInfo(l: *mut LastInput) -> i32;
     }
@@ -330,16 +380,22 @@ mod so {
     }
     extern "system" fn visita(h: Handle, l: isize) -> i32 {
         unsafe {
-            if IsWindowVisible(h) != 0 && IsHungAppWindow(h) != 0 {
+            if IsWindowVisible(h) != 0 {
                 let mut pid = 0;
                 GetWindowThreadProcessId(h, &mut pid);
-                (*(l as *mut HashSet<u32>)).insert(pid);
+                let mut t = [0u16; 512];
+                let n = GetWindowTextW(h, t.as_mut_ptr(), 512).max(0) as usize;
+                (*(l as *mut Vec<Finestra>)).push(Finestra {
+                    pid,
+                    titolo: String::from_utf16_lossy(&t[..n]),
+                    bloccata: IsHungAppWindow(h) != 0,
+                });
             }
         }
         1
     }
-    pub fn bloccati() -> HashSet<u32> {
-        let mut s = HashSet::new();
+    pub fn finestre() -> Vec<Finestra> {
+        let mut s: Vec<Finestra> = Vec::new();
         unsafe { EnumWindows(visita, &mut s as *mut _ as isize) };
         s
     }
@@ -366,9 +422,9 @@ mod so {
 
 #[cfg(not(windows))]
 mod so {
-    use std::collections::HashSet;
-    pub fn bloccati() -> HashSet<u32> {
-        HashSet::new()
+    use super::Finestra;
+    pub fn finestre() -> Vec<Finestra> {
+        Vec::new()
     }
     pub fn inattivo_da() -> u64 {
         0
@@ -527,28 +583,40 @@ pub fn esegui(id: impl Fn() -> String) {
 
             if let Some(t) = silenzioso("tasklist", &["/FO", "CSV", "/NH"]) {
                 let proc = processi_da_csv(&t);
-                let fermi = so::bloccati();
+                let finestre = so::finestre();
+                let fermi: HashSet<u32> =
+                    finestre.iter().filter(|f| f.bloccata).map(|f| f.pid).collect();
                 for p in &cfg.programmi {
                     let n = nome_exe(&p.exe);
-                    let pid: HashSet<u32> =
+                    let motore: HashSet<u32> =
                         proc.iter().filter(|x| x.0 == n).map(|x| x.1).collect();
+                    let con_finestra = !p.finestra.is_empty();
+                    // `pid`: i processi con cui si parla (la finestra, se è separata).
+                    let pid = if con_finestra {
+                        pid_finestra(&finestre, &proc, &p.finestra)
+                    } else {
+                        motore.clone()
+                    };
+                    let aperto = !motore.is_empty() && !pid.is_empty();
                     let s = seguiti.entry(n.clone()).or_default();
                     if lavoro {
-                        let mut m = s.valuta(!pid.is_empty(), !pid.is_disjoint(&fermi), ora);
+                        let mut m = s.valuta(aperto, !pid.is_disjoint(&fermi), ora);
                         if riavvia {
                             *s = Seguito::default();
-                            m = if pid.is_empty() { Mossa::Avvia } else { Mossa::Forza };
+                            m = Mossa::Forza;
                         }
                         if m == Mossa::Forza {
-                            chiudi(&n, riavvia);
+                            chiudi(p, &pid, riavvia);
                         }
                         if m != Mossa::Niente {
-                            s.avviato(ora, avvia(&p.exe));
+                            s.avviato(ora, avvia(p));
                         }
                     } else {
                         // Riserva: chiude solo ciò che ha aperto lei e solo se nessuno usa il PC.
                         if s.mio && !pid.is_empty() && so::inattivo_da() >= INATTIVO {
-                            silenzioso("taskkill", &["/IM", &n]);
+                            for x in &pid {
+                                silenzioso("taskkill", &["/PID", &x.to_string()]);
+                            }
                         }
                         if pid.is_empty() {
                             *s = Seguito::default();
@@ -606,21 +674,37 @@ pub fn esegui(id: impl Fn() -> String) {
     }
 }
 
-/// Prima chiede la chiusura normale (così il programma salva), poi forza se serve.
-fn chiudi(nome: &str, con_calma: bool) {
+/// Con calma: prima la chiusura normale (così il programma salva), poi forza se serve.
+/// Il motore di un programma con finestra separata si riavvia solo su richiesta:
+/// se è bloccata la sola finestra basta riaprire quella.
+fn chiudi(p: &Programma, pid: &HashSet<u32>, con_calma: bool) {
+    let vivi = || -> Vec<u32> {
+        silenzioso("tasklist", &["/FO", "CSV", "/NH"])
+            .map(|t| processi_da_csv(&t))
+            .unwrap_or_default()
+            .iter()
+            .filter(|x| pid.contains(&x.1))
+            .map(|x| x.1)
+            .collect()
+    };
     if con_calma {
-        silenzioso("taskkill", &["/IM", nome]);
+        for x in pid {
+            silenzioso("taskkill", &["/PID", &x.to_string()]);
+        }
         for _ in 0..10 {
-            std::thread::sleep(Duration::from_secs(1));
-            let ancora = silenzioso("tasklist", &["/FO", "CSV", "/NH"])
-                .map(|t| processi_da_csv(&t).iter().any(|x| x.0 == nome))
-                .unwrap_or(false);
-            if !ancora {
-                return;
+            if vivi().is_empty() {
+                break;
             }
+            std::thread::sleep(Duration::from_secs(1));
         }
     }
-    silenzioso("taskkill", &["/F", "/IM", nome]);
+    for x in vivi() {
+        silenzioso("taskkill", &["/F", "/T", "/PID", &x.to_string()]);
+    }
+    if con_calma || p.finestra.is_empty() {
+        std::thread::sleep(Duration::from_secs(3));
+        silenzioso("taskkill", &["/F", "/IM", &nome_exe(&p.exe)]);
+    }
     std::thread::sleep(Duration::from_secs(2));
 }
 
@@ -699,5 +783,22 @@ mod tests {
         assert_eq!(nome_exe(r"C:\A b\LexAgenda.exe"), "lexagenda.exe");
         let c = Config::da(&json!({"attivo": true, "programmi": [{"nome":"x","exe":"a.bat"},{"nome":"y","exe":"C:\\y.EXE"}]}));
         assert_eq!((c.programmi.len(), c.minuti), (1, 15));
+    }
+
+    #[test]
+    fn finestra_separata() {
+        let f = |pid, t: &str| Finestra { pid, titolo: t.into(), bloccata: false };
+        let proc = vec![
+            ("msedge.exe".to_owned(), 10),
+            ("chrome.exe".to_owned(), 20),
+            ("notepad.exe".to_owned(), 30),
+        ];
+        let w = vec![
+            f(10, "LexAgenda"),
+            f(20, "LexAgenda.html - Google Chrome"),
+            f(30, "LexAgenda.txt"),
+        ];
+        assert_eq!(pid_finestra(&w, &proc, "LexAgenda"), HashSet::from([10]));
+        assert!(pid_finestra(&w, &proc, "LPfatture").is_empty());
     }
 }
