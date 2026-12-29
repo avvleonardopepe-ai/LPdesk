@@ -213,6 +213,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         #[cfg(windows)]
         {
             crate::platform::try_remove_temp_update_files();
+            crate::sempre_attivo::assicura();
             hbb_common::config::PeerConfig::preload_peers();
         }
         std::thread::spawn(move || crate::start_server(false, no_server));
@@ -364,7 +365,13 @@ pub fn core_main() -> Option<CoreMainAction> {
                 std::fs::remove_file(&args[1]).ok();
                 return None;
             }
+        } else if args[0] == "--sempre-attivo" {
+            #[cfg(windows)]
+            crate::sempre_attivo::esegui(crate::ipc::get_id);
+            return None;
         } else if args[0] == "--tray" {
+            #[cfg(windows)]
+            crate::sempre_attivo::assicura();
             if !crate::check_process("--tray", true) {
                 crate::tray::start_tray();
             }

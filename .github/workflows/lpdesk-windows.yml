@@ -126,6 +126,13 @@ jobs:
             exit 1
           fi
 
+      - name: Prova del modulo Sempre attivo
+        shell: bash
+        run: |
+          mkdir -p ../sa/src && cp src/sempre_attivo.rs ../sa/src/lib.rs && cd ../sa
+          printf '[package]\nname="sa"\nversion="0.1.0"\nedition="2021"\n[workspace]\n[dependencies]\nserde_json="=1.0.118"\n' > Cargo.toml
+          cargo test
+
       - name: Build LPdesk
         run: |
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
@@ -201,7 +208,9 @@ jobs:
           name: LPdesk-windows-x64
           path: ./SignOutput
 
+      # Le prove sugli altri rami restano negli artifact: si pubblica solo da main
       - name: Publish Release
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
           tag_name: lpdesk-${{ env.VERSION }}-build${{ github.run_number }}
